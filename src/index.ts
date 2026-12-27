@@ -1,10 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { installSettingsSection, settingsNamespace } from '@deepseek-ai/dsh-settings'
-import { Config, defaultConfig } from './config'
+import type {} from '@deepseek-ai/dsh-settings'
+import { Config, readConfig, type LiveConfig } from './config'
 import { resolveCredentialConfig } from './credentials'
 import { renderImages } from './format'
-import { registerPixLunaConfigGateway } from './gateway'
 import { requestJson } from './http'
 import { fetchFromProvider, resolveSources } from './providers/fetch'
 import { listProviders } from './providers/registry'
@@ -12,9 +11,9 @@ import type { ImageResult, PixLunaConfig, ProviderName } from './types'
 
 export const name = 'pixluna'
 export const inject = ['tools']
-export const PIXLUNA_SETTINGS_NAMESPACE = settingsNamespace('pixluna')
+export const PIXLUNA_SETTINGS_NAMESPACE = 'pixluna'
 export { Config }
-export type { PixLunaConfigPatch, PixLunaEditableConfig } from './gateway'
+export type { PixLunaConfigPatch, PixLunaEditableConfig } from './config'
 export type { ImageResult, PixLunaConfig, ProviderInfo, ProviderName } from './types'
 
 const imageSchema = {
@@ -107,15 +106,11 @@ async function getImages(
   return { images }
 }
 
-export function apply(ctx: Context, config: PixLunaConfig = defaultConfig) {
-  let current = () => config
-  installSettingsSection(ctx, PIXLUNA_SETTINGS_NAMESPACE, Config, config, {
-    setSource(source) {
-      current = source
-    },
-    onChange() {}
+export function apply(ctx: Context, config: LiveConfig = Config()) {
+  ctx.inject(['settings'], (child) => {
+    child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
   })
-  registerPixLunaConfigGateway(ctx, { source: () => current() })
+  const current = () => resolveCredentialConfig(ctx, readConfig(config))
 
   ctx.tools.register(
     defineTool({
@@ -151,12 +146,11 @@ export function apply(ctx: Context, config: PixLunaConfig = defaultConfig) {
           }
         },
         render: (_args, value) => [
-          { type: 'text', text: renderImages(value.images, current().showTags) }
+          { type: 'text', text: renderImages(value.images, config.showTags.get()) }
         ]
       },
       timeoutMs: 30_000,
-      execute: async (args, exec) =>
-        getImages(await resolveCredentialConfig(ctx, current()), args, exec.signal),
+      execute: async (args, exec) => getImages(await current(), args, exec.signal),
       presentCall: (args) => ({
         card: 'generic',
         title: 'Get PixLuna images',
@@ -185,12 +179,12 @@ export function apply(ctx: Context, config: PixLunaConfig = defaultConfig) {
           }
         },
         render: (_args, value) => [
-          { type: 'text', text: renderImages(value.images, current().showTags) }
+          { type: 'text', text: renderImages(value.images, config.showTags.get()) }
         ]
       },
       timeoutMs: 30_000,
       async execute(args, exec) {
-        const config = await resolveCredentialConfig(ctx, current())
+        const config = await current()
         const page = args.pages ?? 0
         if (!Number.isInteger(page) || page < 0) throw new Error('pages 必须是大于等于 0 的整数')
         const headers = {
@@ -277,7 +271,7 @@ export function apply(ctx: Context, config: PixLunaConfig = defaultConfig) {
         ]
       },
       async execute() {
-        return { providers: listProviders(await resolveCredentialConfig(ctx, current())) }
+        return { providers: listProviders(await current()) }
       },
       isConcurrencySafe: () => true,
       presentCall: () => ({ card: 'generic', title: 'List PixLuna sources', kind: 'search' })

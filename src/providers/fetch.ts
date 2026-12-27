@@ -146,34 +146,40 @@ async function fetchE621(config: PixLunaConfig, args: FetchArgs): Promise<ImageR
   const headers = key
     ? { Authorization: `Basic ${Buffer.from(`${key.login}:${key.apiKey}`).toString('base64')}` }
     : undefined
-  const response = await requestJson<{
-    posts: Array<{
+  const wantsR18 = config.isR18 && args.r18
+  const posts = await requestJson<
+    Array<{
       id: number
-      file: { url: string }
-      sample: { url: string }
-      tags: { general: string[]; artist: string[] }
+      files: {
+        original?: { url?: string | null }
+        sample?: { jpg?: string; webp?: string; url?: string } | null
+      }
+      tags: string[]
+      uploader_name?: string
       description: string
       rating: string
     }>
-  }>(
+  >(
     config,
     withQuery('https://e621.net/posts.json', {
-      tags: `${tags(args.tag).join(' ')} order:random ${config.isR18 && args.r18 ? '-rating:s' : 'rating:s'}`.trim(),
+      tags: `${tags(args.tag).join(' ')} order:random ${wantsR18 ? '-rating:s' : 'rating:s'}`.trim(),
       limit: 1
     }),
     { headers, signal: args.signal }
   )
-  const post = response.posts[0]
-  if (!post?.file.url) throw new Error('E621 没有返回图片')
+  const post = posts[0]
+  const originalUrl = post?.files?.original?.url
+  if (!originalUrl || (!wantsR18 && post.rating !== 's')) throw new Error('E621 没有返回图片')
+  const sample = post.files.sample
   return {
     id: String(post.id),
     title: post.description || `E621 ${post.id}`,
-    author: post.tags.artist.join(', '),
+    author: post.uploader_name || '',
     r18: post.rating !== 's',
-    tags: [...post.tags.general, ...post.tags.artist],
+    tags: post.tags,
     source: 'e621',
-    url: post.sample.url || post.file.url,
-    originalUrl: post.file.url
+    url: sample?.jpg || sample?.webp || sample?.url || originalUrl,
+    originalUrl
   }
 }
 
@@ -444,44 +450,53 @@ async function fetchPixivFollowing(config: PixLunaConfig, args: FetchArgs): Prom
 
 async function fetchSankaku(config: PixLunaConfig, args: FetchArgs): Promise<ImageResult> {
   const key = config.sankaku.keyPairs.length ? random(config.sankaku.keyPairs) : undefined
-  if (!key) throw new Error('Sankaku 图源需要配置账号密码')
-  if (!key.accessToken) {
-    const token = await requestJson<{ access_token: string; token_type: string }>(
+  if (key && !key.accessToken) {
+    const token = await requestJson<{ access_token?: string; token_type?: string }>(
       config,
-      'https://capi-v2.sankakucomplex.com/auth/token',
+      'https://sankakuapi.com/auth/token',
       { method: 'POST', body: { login: key.login, password: key.password }, signal: args.signal }
     )
+    if (!token.access_token) throw new Error('Sankaku 登录未返回访问令牌')
     key.accessToken = token.access_token
     key.tokenType = token.token_type
   }
+  const wantsR18 = config.isR18 && args.r18
+  // The public endpoint returns an empty page with limit=1. Use its default page size.
   const posts = await requestJson<
     Array<{
-      id: number
-      file_url: string
-      sample_url: string
+      id: string
+      file_url: string | null
+      sample_url: string | null
+      file_type: string
       tags: Array<{ name: string }>
       source: string
-      author: { name: string }
+      author: { name: string } | null
       rating: string
     }>
   >(
     config,
-    withQuery('https://capi-v2.sankakucomplex.com/posts/random', {
-      tags: `${tags(args.tag).join(' ')} ${ratingTag(config, args.r18)}`.trim(),
-      limit: 1
+    withQuery('https://sankakuapi.com/posts', {
+      tags: `${tags(args.tag).join(' ')} order:random ${wantsR18 ? '-rating:safe' : 'rating:safe'}`.trim()
     }),
     {
-      headers: { Authorization: `${key.tokenType ?? 'Bearer'} ${key.accessToken}` },
+      headers: key
+        ? { Authorization: `${key.tokenType || 'Bearer'} ${key.accessToken}` }
+        : undefined,
       signal: args.signal
     }
   )
-  const post = posts[0]
+  const post = posts.find(
+    (item) =>
+      item.file_url &&
+      (!item.file_type || item.file_type.startsWith('image/')) &&
+      (wantsR18 || item.rating === 's' || item.rating === 'safe')
+  )
   if (!post?.file_url) throw new Error('Sankaku 没有返回图片')
   return {
     id: String(post.id),
     title: post.source || `Sankaku ${post.id}`,
     author: post.author?.name || '',
-    r18: post.rating !== 'safe',
+    r18: post.rating !== 's' && post.rating !== 'safe',
     tags: post.tags.map((tag) => tag.name),
     source: 'sankaku',
     url: post.sample_url || post.file_url,

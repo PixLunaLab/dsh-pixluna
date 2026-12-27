@@ -17,12 +17,14 @@
 ```powershell
 yarn install
 yarn lint
-yarn build
+yarn test
 ```
+
+`yarn test` 会先构建插件，再用本地响应样本测试图源，不需要真实账号。
 
 ## 安装到 DSH profile
 
-开发目录可直接作为带 `dsh.bundle` 清单的本地 profile layer 安装（`web` 可替换为目标 profile）：
+适用于 DSH 0.3（从 `0.3.0-rc.4` 起）。将插件装到目标 profile（以下以 `web` 为例）：
 
 ```powershell
 dsh plugin --profile web add dsh-pixluna
@@ -44,7 +46,7 @@ dsh plugin --profile web add dsh-pixluna
 
 注意 DSH patch 对 `config` 是整项替换而非深度合并。插件声明 `inject = ['tools']`，Cordis 会在 `@deepseek-ai/dsh-tools` 服务可用后激活它。
 
-插件同时将 `Config` 注册为 `pixluna` 用户设置命名空间，并向 DSH 自带的“设置 → 插件 → 插件配置”注册配置卡片。全部配置均可在卡片中设置；常规字段写入 DSH settings，Pixiv Cookie 和各图源 `keyPairs` 则参照模型 API Key 的做法写入 DSH credentials，只向浏览器返回“已配置/未配置”状态。修改会实时作用于后续工具调用。
+在 DSH 的“插件 → 已安装 → dsh-pixluna”详情页展开 PixLuna 配置卡片。常规设置由 DSH 保存到 `pixluna` 条目；Pixiv Cookie 和各图源 `keyPairs` 单独存入 DSH 凭据服务，浏览器不会收到已保存的原值。保存后，下次工具调用即使用新配置。
 
 ## 主要配置
 
@@ -56,7 +58,7 @@ dsh plugin --profile web add dsh-pixluna
 - `maxConcurrency`: 单次 `pixluna_get` 的并发上限，1–10。
 - `apiDelay`: 各请求批次之间的延迟。
 - `pixiv.phpSESSID`: Pixiv Discovery、Following 和按 PID 获取所需凭据。
-- 各 booru 的 `keyPairs`: 可选或必需的图源凭据。
+- `e621.keyPairs` 和 `sankaku.keyPairs`：可留空匿名查询。登录时分别填写含 `login`、`apiKey` 或 `login`、`password` 的 JSON 对象数组。
 
 ## 与原项目的差异
 

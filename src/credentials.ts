@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import type { PixLunaConfig } from './types'
 
 export const PIXLUNA_CREDENTIAL_REFS = {
@@ -44,16 +44,16 @@ export async function resolveCredentialConfig(
   const credentials = ctx.get('credentials')
   if (!credentials) return config
 
-  const resolved = structuredClone(config)
-  const pixiv = await credentials.resolve(credentialRef(PIXLUNA_CREDENTIAL_REFS.pixivPhpSessId))
-  if (pixiv) resolved.pixiv.phpSESSID = pixiv.value
+  const resolved = { ...config }
+  const pixiv = await credentials.resolve(PIXLUNA_CREDENTIAL_REFS.pixivPhpSessId as CredentialRef)
+  if (pixiv) resolved.pixiv = { ...config.pixiv, phpSESSID: pixiv.value }
 
   await Promise.all(
     Object.entries(keyPairTargets).map(async ([key, target]) => {
       const ref = PIXLUNA_CREDENTIAL_REFS[key as Exclude<CredentialKey, 'pixivPhpSessId'>]
-      const credential = await credentials.resolve(credentialRef(ref))
+      const credential = await credentials.resolve(ref as CredentialRef)
       if (!credential) return
-      resolved[target].keyPairs = parseKeyPairs(credential.value, ref) as never
+      resolved[target] = { keyPairs: parseKeyPairs(credential.value, ref) as never }
     })
   )
   return resolved

@@ -21,9 +21,9 @@ interface ClientModuleWindow extends Window {
     const React = require('react')
     const {
       Button,
-      IconCheckOutline16,
-      IconChevronDownOutline14
-    } = require('@deepseek-ai/dsh-client-ui-primitives')
+      IconCheckOutlineRegular,
+      IconChevronDownOutlineRegular
+    } = require('@deepseek-ai/dsh-client-ui-primitives/client')
 
     const NS = 'pixluna.settings'
 
@@ -33,7 +33,6 @@ interface ClientModuleWindow extends Window {
       expand: '展开设置',
       collapse: '收起设置',
       loading: '正在加载设置…',
-      retry: '重试',
       save: '保存',
       saving: '保存中…',
       discard: '放弃修改',
@@ -88,7 +87,6 @@ interface ClientModuleWindow extends Window {
       expand: 'Show settings',
       collapse: 'Hide settings',
       loading: 'Loading settings…',
-      retry: 'Retry',
       save: 'Save',
       saving: 'Saving…',
       discard: 'Discard',
@@ -213,76 +211,40 @@ interface ClientModuleWindow extends Window {
       return true
     }
 
-    function ConfigController() {
-      let snapshot: any = { status: 'loading', value: {}, writable: false }
-      const listeners = new Set<() => void>()
-      const publish = (next: any) => {
-        snapshot = next
-        for (const listener of listeners) listener()
+    type CredentialView = { configured: boolean; writable: boolean }
+    type Result<T> = { ok: true; value: T } | { ok: false; error: { message: string } }
+    interface CardProps {
+      t: (key: string) => string
+      scope: {
+        subscribe: (listener: () => void) => () => void
+        getSnapshot: () => { status: string; writable: boolean; value?: unknown; revision?: number }
+        mutate(ops: { op: string; path: string[]; value: unknown }[], revision?: number): Promise<boolean>
       }
-      const request = async (method: 'get' | 'set', body: unknown) => {
-        const response = await fetch(`/pixluna/api/${method}`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body)
-        })
-        const result = await response.json()
-        if (!response.ok || !result.ok) throw new Error(result.error?.message)
-        return result.value
-      }
-      const load = async () => {
-        publish({ ...snapshot, status: 'loading' })
-        try {
-          const value = await request('get', {})
-          publish({
-            status: 'ready',
-            value: value.config,
-            writable: value.writable === true
-          })
-        } catch {
-          publish({ ...snapshot, status: 'unavailable', writable: false })
+      api: {
+        credentials: {
+          describe(refs: string[]): Promise<Result<Record<string, CredentialView>>>
+          set(ref: string, value: string): Promise<Result<void>>
+          unset(ref: string): Promise<Result<void>>
         }
-      }
-      const save = async (patch: UnknownRecord) => {
-        const value = await request('set', { patch })
-        publish({
-          status: 'ready',
-          value: value.config,
-          writable: value.writable === true
-        })
-      }
-      void load()
-      return {
-        getSnapshot: () => snapshot,
-        subscribe(listener: () => void) {
-          listeners.add(listener)
-          return () => listeners.delete(listener)
-        },
-        load,
-        save
       }
     }
 
-    function Card({ t, scope, api }: { t: (key: string) => string; scope: any; api: any }) {
+    function Card({ t, scope, api }: CardProps) {
       const snapshot = React.useSyncExternalStore(scope.subscribe, scope.getSnapshot, scope.getSnapshot)
       const [open, setOpen] = React.useState(false)
       const [draft, setDraft] = React.useState({}) as [Draft, (value: any) => void]
       const [saving, setSaving] = React.useState(false)
       const [failed, setFailed] = React.useState(false)
       const [credentialDraft, setCredentialDraft] = React.useState({}) as [Record<string, string>, (value: any) => void]
-      const [credentialViews, setCredentialViews] = React.useState({}) as [Record<string, { configured: boolean; writable: boolean; source?: string }>, (value: any) => void]
-      const refreshCredentials = async () => {
-        const response = await api.credentials.describe({ refs: credentialSpecs.map(([ref]) => ref) })
-        if (!response.result.ok) throw new Error(response.result.error.message)
-        setCredentialViews(response.result.value.credentials)
-      }
-      React.useEffect(() => {
-        let active = true
-        api.credentials.describe({ refs: credentialSpecs.map(([ref]) => ref) }).then((response: any) => {
-          if (active && response.result.ok) setCredentialViews(response.result.value.credentials)
-        })
-        return () => { active = false }
+      const [credentialViews, setCredentialViews] = React.useState({}) as [Record<string, CredentialView>, (value: Record<string, CredentialView>) => void]
+      const refreshCredentials = React.useCallback(async () => {
+        const response = await api.credentials.describe(credentialSpecs.map(([ref]) => ref))
+        if (!response.ok) throw new Error(response.error.message)
+        setCredentialViews(response.value)
       }, [api])
+      React.useEffect(() => {
+        void refreshCredentials().catch(() => setFailed(true))
+      }, [refreshCredentials])
       const configDirty = Object.keys(draft).length > 0
       const credentialDirty = Object.values(credentialDraft).some(Boolean)
       const dirty = configDirty || credentialDirty
@@ -304,21 +266,17 @@ interface ClientModuleWindow extends Window {
         setSaving(true); setFailed(false)
         try {
           if (canSaveConfig) {
-            const patch: UnknownRecord = {}
-            for (const [path, kind] of specs) {
-              if (!Object.hasOwn(draft, path)) continue
-              const keys = path.split('.'); let target = patch
-              for (const key of keys.slice(0, -1)) target = (target[key] ??= {}) as UnknownRecord
-              target[keys[keys.length - 1]] = parse(draft[path], kind)
-            }
-            await scope.save(patch)
+            const ops = specs.filter(([path]) => Object.hasOwn(draft, path)).map(([path, kind]) => ({
+              op: 'set', path: path.split('.'), value: parse(draft[path], kind)
+            }))
+            if (!await scope.mutate(ops, snapshot.revision)) throw new Error('Settings update rejected')
           }
           if (canSaveCredentials) {
             for (const [ref] of credentialSpecs) {
               const value = credentialDraft[ref]
               if (!value || credentialViews[ref]?.writable !== true) continue
-              const stored = await api.credentials.set({ ref, value })
-              if (!stored.result.ok) throw new Error(stored.result.error.message)
+              const stored = await api.credentials.set(ref, value)
+              if (!stored.ok) throw new Error(stored.error.message)
             }
             await refreshCredentials()
           }
@@ -327,26 +285,56 @@ interface ClientModuleWindow extends Window {
       }
       const clearCredential = async (ref: string) => {
         setFailed(false)
-        try { const removed = await api.credentials.unset({ ref }); if (!removed.result.ok) throw new Error(removed.result.error.message); await refreshCredentials() } catch { setFailed(true) }
+        try {
+          const removed = await api.credentials.unset(ref)
+          if (!removed.ok) throw new Error(removed.error.message)
+          await refreshCredentials()
+        } catch { setFailed(true) }
       }
       const booleanControl = (path: string, value: DraftValue, title: string) => (
-        <button type="button" role="checkbox" aria-checked={Boolean(value)} aria-label={title} disabled={!snapshot.writable} onClick={() => edit(path, !value)} style={{ appearance: 'none', width: 18, height: 18, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0, border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 5, background: value ? 'var(--dsw-alias-button-primary-fill)' : 'transparent', color: 'var(--dsw-alias-label-primary-foreground)', cursor: snapshot.writable ? 'pointer' : 'default', opacity: snapshot.writable ? 1 : 0.4 }}>{value ? <IconCheckOutline16 size={14} /> : null}</button>
+        <button type="button" role="checkbox" aria-checked={Boolean(value)} aria-label={title} disabled={!snapshot.writable} onClick={() => edit(path, !value)} style={{ appearance: 'none', width: 18, height: 18, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0, border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 5, background: value ? 'var(--dsw-alias-button-primary-fill)' : 'transparent', color: 'var(--dsw-alias-label-primary-foreground)', cursor: snapshot.writable ? 'pointer' : 'default', opacity: snapshot.writable ? 1 : 0.4 }}>{value ? <IconCheckOutlineRegular size={14} /> : null}</button>
       )
       return (
-        <li style={{ listStyle: 'none', border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 12, background: open ? 'var(--dsw-alias-bg-layer-2)' : 'var(--dsw-alias-bg-layer-3)' }}>
-          <button type="button" aria-expanded={open} aria-label={t(open ? 'collapse' : 'expand') + ': ' + t('title')} onClick={() => setOpen(!open)} style={{ width: '100%', appearance: 'none', border: 0, background: 'none', font: 'inherit', color: 'inherit', textAlign: 'left', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 12, padding: '14px 16px', borderRadius: 12 }}><span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}><span style={{ fontSize: 15, fontWeight: 600 }}>{t('title')}</span><span style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary)' }}>{t('description')}</span></span>{dirty ? <span aria-label={t('save')}>●</span> : null}<IconChevronDownOutline14 className={`pixluna-settings-chevron${open ? ' pixluna-settings-chevron-open' : ''}`} /></button>
+        <section style={{ border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 12, background: open ? 'var(--dsw-alias-bg-layer-2)' : 'var(--dsw-alias-bg-layer-3)' }}>
+          <button type="button" aria-expanded={open} aria-label={t(open ? 'collapse' : 'expand') + ': ' + t('title')} onClick={() => setOpen(!open)} style={{ width: '100%', appearance: 'none', border: 0, background: 'none', font: 'inherit', color: 'inherit', textAlign: 'left', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 12, padding: '14px 16px', borderRadius: 12 }}><span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}><span style={{ fontSize: 15, fontWeight: 600 }}>{t('title')}</span><span style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary)' }}>{t('description')}</span></span>{dirty ? <span aria-label={t('save')}>●</span> : null}<IconChevronDownOutlineRegular className={`pixluna-settings-chevron${open ? ' pixluna-settings-chevron-open' : ''}`} /></button>
           {open ? <div style={{ borderTop: '1px solid var(--dsw-alias-border-l2)', margin: '0 16px', paddingBottom: 8 }}>
             {snapshot.status === 'loading' ? <p>{t('loading')}</p> : null}
-            {snapshot.status === 'unavailable' ? <div><p>{t('unavailable')}</p><Button variant="outline" onClick={scope.load}>{t('retry')}</Button></div> : null}
+            {snapshot.status === 'unavailable' ? <p>{t('unavailable')}</p> : null}
             {snapshot.status === 'ready' ? specs.map(([path, kind], index) => { const key = labelKey(path); const title = t(key); const value = fieldValue(path, kind); const bad = Object.hasOwn(draft, path) && !valid(path, kind, draft[path]); const text = <span style={{ display: 'flex', flexDirection: 'column', gap: 4 }}><strong>{title}</strong>{kind === 'boolean' ? <span>{t(key + 'Hint')}</span> : null}</span>; if (kind === 'boolean') return <div key={path} style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '12px 0', borderTop: index ? '1px solid var(--dsw-alias-border-l2)' : 'none' }}>{text}{booleanControl(path, value, title)}</div>; return <label key={path} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '12px 0', borderTop: index ? '1px solid var(--dsw-alias-border-l2)' : 'none' }}>{text}<input type={kind === 'number' || kind === 'integer' ? 'number' : 'text'} min={path === 'r18P' || path === 'apiDelay' ? 0 : path === 'maxConcurrency' ? 1 : undefined} max={path === 'r18P' ? 1 : path === 'maxConcurrency' ? 10 : path === 'apiDelay' ? 10000 : undefined} step={kind === 'integer' ? 1 : kind === 'number' ? 'any' : undefined} value={value as string} disabled={!snapshot.writable} onChange={(e: { target: { value: string } }) => edit(path, e.target.value)} style={inputStyle(bad)} /><span>{bad ? t('invalid') : t(key + 'Hint')}</span></label> }) : null}
-            {snapshot.status === 'ready' ? <div style={{ paddingTop: 18, borderTop: '1px solid var(--dsw-alias-border-l2)' }}><strong>{t('credentialsTitle')}</strong><p>{t('credentialsHint')}</p>{credentialSpecs.map(([ref, key, multiline]) => { const view = credentialViews[ref]; const value = credentialDraft[ref] ?? ''; let bad = false; if (multiline && value) { try { bad = !Array.isArray(JSON.parse(value)) } catch { bad = true } } return <label key={ref}><span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><strong style={{ flex: 1 }}>{t(key)}</strong><span>{t(view?.configured ? 'configured' : 'missing')}</span>{view?.configured && view.writable ? <Button variant="outline" onClick={(e: { preventDefault(): void }) => { e.preventDefault(); void clearCredential(ref) }}>{t('clearCredential')}</Button> : null}</span>{multiline ? <textarea rows={3} value={value} placeholder='[{"login":"...","apiKey":"..."}]' disabled={view?.writable !== true} onChange={(e: { target: { value: string } }) => editCredential(ref, e.target.value)} style={{ ...inputStyle(bad), fontFamily: 'monospace' }} /> : <input type="password" value={value} placeholder={view?.configured ? '••••••••' : ''} disabled={view?.writable !== true} onChange={(e: { target: { value: string } }) => editCredential(ref, e.target.value)} style={inputStyle(false)} />}<span>{view?.writable !== true ? t('credentialReadOnly') : bad ? t('invalid') : t(multiline ? 'keyPairsHint' : key + 'Hint')}</span></label> })}</div> : null}
+            {snapshot.status === 'ready' ? <div style={{ paddingTop: 18, borderTop: '1px solid var(--dsw-alias-border-l2)' }}>
+              <strong>{t('credentialsTitle')}</strong>
+              <p>{t('credentialsHint')}</p>
+              {credentialSpecs.map(([ref, key, multiline]) => {
+                const view = credentialViews[ref]
+                const value = credentialDraft[ref] ?? ''
+                let bad = false
+                if (multiline && value) {
+                  try { bad = !Array.isArray(JSON.parse(value)) } catch { bad = true }
+                }
+                const field = {
+                  id: ref, value, disabled: view?.writable !== true,
+                  onChange: (e: { target: { value: string } }) => editCredential(ref, e.target.value)
+                }
+                return <div key={ref} style={{ marginBottom: 12 }}>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <label htmlFor={ref} style={{ flex: 1 }}><strong>{t(key)}</strong></label>
+                    <span>{t(view?.configured ? 'configured' : 'missing')}</span>
+                    {view?.configured && view.writable ? <Button variant="outline" onClick={() => void clearCredential(ref)}>{t('clearCredential')}</Button> : null}
+                  </div>
+                  {multiline
+                    ? <textarea {...field} rows={3} placeholder={key === 'sankakuKeyPairs' ? '[{"login":"...","password":"..."}]' : '[{"login":"...","apiKey":"..."}]'} style={{ ...inputStyle(bad), fontFamily: 'monospace' }} />
+                    : <input {...field} type="password" placeholder={view?.configured ? '••••••••' : ''} style={inputStyle(bad)} />}
+                  <span>{view?.writable !== true ? t('credentialReadOnly') : bad ? t('invalid') : t(multiline ? 'keyPairsHint' : key + 'Hint')}</span>
+                </div>
+              })}
+            </div> : null}
             {snapshot.status === 'ready' && !snapshot.writable ? <p>{t('readOnly')}</p> : null}
             {snapshot.status === 'ready' ? <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '12px 0 4px', borderTop: '1px solid var(--dsw-alias-border-l2)' }}>{failed ? <p>{t('saveFailed')}</p> : null}<Button variant="outline" disabled={!dirty || saving} onClick={() => { setDraft({}); setCredentialDraft({}); setFailed(false) }}>{t('discard')}</Button><Button variant="primary" disabled={(!canSaveConfig && !canSaveCredentials) || invalid || saving} onClick={save}>{saving ? t('saving') : t('save')}</Button></div> : null}
           </div> : null}
-        </li>
+        </section>
       )
     }
-    const inject = ['slots', 'locale', 'connection']
+    const inject = ['slots', 'locale', 'configForms', 'remote', 'remote.credentials']
     const styleId = 'dsh-pixluna-settings'
     if (!document.querySelector(`style[data-plugin-css="${styleId}"]`)) {
       const style = document.createElement('style')
@@ -357,18 +345,16 @@ interface ClientModuleWindow extends Window {
     function apply(ctx: any) {
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'pixluna: settings locale')
       const t = ctx.locale.bind(NS)
-      const { api } = ctx.get('connection')
-      const scope = ConfigController()
-      ctx.effect(
-        () => ctx.on('connection/reset', () => void scope.load()),
-        'pixluna: refresh settings after reconnect'
-      )
-      ctx.slots.inject('settings.plugin.item', function* () {
-        yield ctx.slots.register(
-          { name: 'settings.plugin.item', id: 'pixluna', order: 30, locale: NS },
-          () => <Card t={t} scope={scope} api={api} />
-        )
-      })
+      const form = ctx.configForms.get('pixluna')
+      const scope = {
+        subscribe: form.subscribe.bind(form),
+        getSnapshot: form.getSnapshot.bind(form),
+        mutate: form.mutate.bind(form)
+      }
+      ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register(
+        { name: 'plugins.bundle.config', key: 'dsh-pixluna', locale: NS },
+        () => <Card t={t} scope={scope} api={ctx.remote} />
+      ))
     }
     return { inject, apply }
   }

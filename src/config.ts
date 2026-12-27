@@ -1,26 +1,66 @@
+import type { Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { providerNames, type PixLunaConfig } from './types'
 
 const keyPair = (properties: Record<string, z>) => z.object(properties)
 const provider = z.union(providerNames.map((name) => z.const(name)))
 
-export const Config: z<PixLunaConfig> = z.object({
-  isR18: z.boolean().default(false).description('是否允许返回 R18 内容'),
-  r18P: z.percent().default(0.1).min(0).max(1).description('R18 内容出现概率'),
-  excludeAI: z.boolean().default(false).description('是否排除 AI 生成作品'),
-  isProxy: z.boolean().default(false).description('是否使用代理'),
-  proxyHost: z.string().default('http://127.0.0.1:7890').description('代理服务器地址'),
-  baseUrl: z.string().default('i.pixiv.re').description('Pixiv 图片反代域名'),
-  maxConcurrency: z.number().default(1).min(1).max(10).step(1).description('最大并发请求数'),
-  defaultSourceProvider: z.array(provider).default(['lolicon']).description('默认图片来源'),
-  apiDelay: z.number().default(1600).min(0).max(10000).step(1).description('请求间隔（毫秒）'),
-  showTags: z.boolean().default(true).description('是否在结果中显示标签'),
+type EditableKey =
+  | 'isR18'
+  | 'r18P'
+  | 'excludeAI'
+  | 'isProxy'
+  | 'proxyHost'
+  | 'baseUrl'
+  | 'maxConcurrency'
+  | 'defaultSourceProvider'
+  | 'apiDelay'
+  | 'showTags'
+
+export type PixLunaEditableConfig = Pick<PixLunaConfig, EditableKey> & { pixiv: { userId: string } }
+export type PixLunaConfigPatch = Partial<Pick<PixLunaConfig, EditableKey>> & {
+  pixiv?: { userId?: string }
+}
+
+export type LiveConfig = Omit<PixLunaConfig, EditableKey | 'pixiv'> & {
+  [K in EditableKey]: Volatile<PixLunaConfig[K]>
+} & { pixiv: { phpSESSID: string; userId: Volatile<string> } }
+
+export const Config = z.object({
+  isR18: z.boolean().default(false).description('是否允许返回 R18 内容').volatile(),
+  r18P: z.percent().default(0.1).min(0).max(1).description('R18 内容出现概率').volatile(),
+  excludeAI: z.boolean().default(false).description('是否排除 AI 生成作品').volatile(),
+  isProxy: z.boolean().default(false).description('是否使用代理').volatile(),
+  proxyHost: z.string().default('http://127.0.0.1:7890').description('代理服务器地址').volatile(),
+  baseUrl: z.string().default('i.pixiv.re').description('Pixiv 图片反代域名').volatile(),
+  maxConcurrency: z
+    .number()
+    .default(1)
+    .min(1)
+    .max(10)
+    .step(1)
+    .description('最大并发请求数')
+    .volatile(),
+  defaultSourceProvider: z
+    .array(provider)
+    .default(['lolicon'])
+    .description('默认图片来源')
+    .volatile(),
+  apiDelay: z
+    .number()
+    .default(1600)
+    .min(0)
+    .max(10000)
+    .step(1)
+    .description('请求间隔（毫秒）')
+    .volatile(),
+  showTags: z.boolean().default(true).description('是否在结果中显示标签').volatile(),
   pixiv: z
     .object({
       phpSESSID: z.string().default('').role('secret'),
-      userId: z.string().default('')
+      userId: z.string().default('').volatile()
     })
-    .default({ phpSESSID: '', userId: '' }),
+    .default({}),
   danbooru: z
     .object({
       keyPairs: z
@@ -77,25 +117,21 @@ export const Config: z<PixLunaConfig> = z.object({
         .default([])
     })
     .default({ keyPairs: [] })
-}) as z<PixLunaConfig>
+}) as z<Partial<PixLunaConfig>, LiveConfig>
 
-export const defaultConfig: PixLunaConfig = {
-  isR18: false,
-  r18P: 0.1,
-  excludeAI: false,
-  isProxy: false,
-  proxyHost: 'http://127.0.0.1:7890',
-  baseUrl: 'i.pixiv.re',
-  maxConcurrency: 1,
-  defaultSourceProvider: ['lolicon'],
-  apiDelay: 1600,
-  showTags: true,
-  pixiv: { phpSESSID: '', userId: '' },
-  danbooru: { keyPairs: [] },
-  e621: { keyPairs: [] },
-  gelbooru: { keyPairs: [] },
-  lolibooru: { keyPairs: [] },
-  sankaku: { keyPairs: [] },
-  konachan: { keyPairs: [] },
-  yande: { keyPairs: [] }
+export function readConfig(config: LiveConfig): PixLunaConfig {
+  return {
+    ...config,
+    isR18: config.isR18.get(),
+    r18P: config.r18P.get(),
+    excludeAI: config.excludeAI.get(),
+    isProxy: config.isProxy.get(),
+    proxyHost: config.proxyHost.get(),
+    baseUrl: config.baseUrl.get(),
+    maxConcurrency: config.maxConcurrency.get(),
+    defaultSourceProvider: [...config.defaultSourceProvider.get()],
+    apiDelay: config.apiDelay.get(),
+    showTags: config.showTags.get(),
+    pixiv: { phpSESSID: config.pixiv.phpSESSID, userId: config.pixiv.userId.get() }
+  }
 }
